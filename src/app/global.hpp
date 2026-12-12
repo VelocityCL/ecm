@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 
 #include "defs.hpp"
 
@@ -67,5 +68,22 @@ public:
 	static HWND hwnd;
 	static kiero::RenderType::Enum renderer;
 	static std::atomic_bool renderer_callback_seen;
+	/// Set once settings and localization finished loading; first-frame runtime init waits for it.
+	static std::atomic_bool settings_ready;
+	/// Milliseconds (steady clock) captured when the worker bootstrap started; 0 means unset.
+	static std::atomic<long long> attach_tick_ms;
+
+	/// Returns the steady-clock time in milliseconds.
+	static long long now_ms()
+	{
+		return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+	}
+
+	/// Returns milliseconds elapsed since the worker bootstrap started.
+	static long long ms_since_attach()
+	{
+		const long long attach = attach_tick_ms.load(std::memory_order_acquire);
+		return attach == 0 ? 0 : now_ms() - attach;
+	}
 	static GameFlowState global::state;
 };

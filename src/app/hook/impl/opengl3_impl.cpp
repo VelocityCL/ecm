@@ -10,6 +10,12 @@ BOOL __stdcall hkWglSwapBuffers(_In_ HDC hDc)
 {
 	static bool init = false;
 
+	// Settings still loading: skip ECM-R work this frame and retry on the next one.
+	if (!init && !global::settings_ready.load(std::memory_order_acquire))
+	{
+		return owglSwapBuffers(hDc);
+	}
+
 	if (!init)
 	{
 		global::renderer = kiero::RenderType::Enum::OpenGL;

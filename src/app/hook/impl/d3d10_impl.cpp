@@ -11,6 +11,12 @@ long __stdcall hkPresent10(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT F
 {
 	static bool init = false;
 
+	// Settings still loading: skip ECM-R work this frame and retry on the next one.
+	if (!init && !global::settings_ready.load(std::memory_order_acquire))
+	{
+		return oPresent(pSwapChain, SyncInterval, Flags);
+	}
+
 	if (!init)
 	{
 		global::renderer = kiero::RenderType::Enum::D3D10;

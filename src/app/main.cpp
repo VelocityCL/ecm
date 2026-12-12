@@ -38,6 +38,12 @@ namespace
 		return "Unknown";
 	}
 
+	// Logs one startup stage with its offset from module attach.
+	void log_stage(const char* stage)
+	{
+		logger::log_debug(logger::va("Startup stage '%s' at +%lld ms since attach", stage, global::ms_since_attach()));
+	}
+
 	void arm_renderer_callback_watchdog()
 	{
 		std::thread([]
@@ -62,11 +68,13 @@ namespace
 				const bool call_site_callback_seen = impl::d3d9::has_call_site_callback();
 				const bool factory_callback_seen = impl::d3d9::has_factory_callback();
 				const bool device_callback_seen = impl::d3d9::has_create_device_callback();
-				logger::log_error(logger::va("Renderer live callback was not observed within 30 seconds; call-site=%s, factory=%s, device=%s, frame=%s; audio disabled without unloading ECM-R",
+				logger::log_error(logger::va("Renderer live callback was not observed within 30 seconds; call-site=%s, factory=%s, device=%s, frame=%s, elapsed=%lld ms since attach, sys_init=%s; audio disabled without unloading ECM-R",
 					call_site_callback_seen ? "observed" : "not observed",
 					factory_callback_seen ? "observed" : "not observed",
 					device_callback_seen ? "observed" : "not observed",
-					global::renderer_callback_seen.load(std::memory_order_acquire) ? "observed" : "not observed"));
+					global::renderer_callback_seen.load(std::memory_order_acquire) ? "observed" : "not observed",
+					global::ms_since_attach(),
+					global::sys_init ? "reached" : "not reached"));
 			}
 		}).detach();
 	}
@@ -78,6 +86,7 @@ void sys_init_()
 	if (!global::sys_init)
 	{
 		logger::log_debug("NFSU2 system-init hook reached; muting game music paths");
+		log_stage("game system init");
 	}
 	global::sys_init = true;
 
@@ -178,51 +187,8 @@ void init()
 		logger::log_debug("MinHook initialized");
 	}
 
-	switch (game)
-	{
-	case game_t::NFSU2:
-	{
-		logger::log_debug("Bootstrap stage: applying NFSU2 patches and hooks");
-		*(std::uint8_t*)(0x00534535) = 0xEB; //Prevent save from loading audio values
-
-		//Disable sliders in menu
-		hook::jump(0x004B6EDA, 0x004B6F92);
-
-		//Disable sliders in-game menu
-		hook::jump(0x004C347B, 0x004C3533);
-
-		//Wait for sys init stub
-		hook::jump(0x0057EDA3, sys_init);
-
-		hook::jump(0x005811E4, NFSU2_MainLoop);
-
-		const MH_STATUS package_hook_status = MH_CreateHook((void*)0x00537980, sub_00537980, (void**)&sub_00537980_);
-		if (package_hook_status != MH_OK)
-		{
-			logger::log_error(logger::va("Package-load hook creation failed (status %d)", static_cast<int>(package_hook_status)));
-		}
-		else
-		{
-			logger::log_debug("NFSU2 package-load hook created");
-		}
-		logger::log_info("NFSU2 memory patches installed");
-		break;
-	}
-	case game_t::UNIVERSAL:
-		std::thread([] {
-			while (!global::shutdown.load(std::memory_order_acquire))
-			{
-				audio::update();
-				std::this_thread::sleep_for(128ms);
-			}
-		});
-		break;
-	}
-
-	logger::log_debug("Bootstrap stage: loading settings");
-	settings::init();
-	logger::log_debug("Settings initialization completed");
-
+	// Arm the renderer capture first: the game may create its D3D9 device at any moment, and settings
+	// disk I/O must not widen the window in which that creation can go unobserved.
 	logger::log_debug("Bootstrap stage: selecting renderer hooks");
 	bool renderer_hooks_armed = false;
 	bool live_d3d9_selected = false;
@@ -296,6 +262,55 @@ void init()
 		logger::log_error("Renderer hooks could not be armed; keeping ECM-R loaded and disabling audio");
 		global::shutdown.store(true, std::memory_order_release);
 	}
+	log_stage("renderer armed");
+
+	switch (game)
+	{
+	case game_t::NFSU2:
+	{
+		logger::log_debug("Bootstrap stage: applying NFSU2 patches and hooks");
+		*(std::uint8_t*)(0x00534535) = 0xEB; //Prevent save from loading audio values
+
+		//Disable sliders in menu
+		hook::jump(0x004B6EDA, 0x004B6F92);
+
+		//Disable sliders in-game menu
+		hook::jump(0x004C347B, 0x004C3533);
+
+		//Wait for sys init stub
+		hook::jump(0x0057EDA3, sys_init);
+
+		hook::jump(0x005811E4, NFSU2_MainLoop);
+
+		const MH_STATUS package_hook_status = MH_CreateHook((void*)0x00537980, sub_00537980, (void**)&sub_00537980_);
+		if (package_hook_status != MH_OK)
+		{
+			logger::log_error(logger::va("Package-load hook creation failed (status %d)", static_cast<int>(package_hook_status)));
+		}
+		else
+		{
+			logger::log_debug("NFSU2 package-load hook created");
+		}
+		logger::log_info("NFSU2 memory patches installed");
+		break;
+	}
+	case game_t::UNIVERSAL:
+		std::thread([] {
+			while (!global::shutdown.load(std::memory_order_acquire))
+			{
+				audio::update();
+				std::this_thread::sleep_for(128ms);
+			}
+		});
+		break;
+	}
+
+	logger::log_debug("Bootstrap stage: loading settings");
+	settings::init();
+	logger::log_debug("Settings initialization completed");
+	// First-frame runtime init (audio, overlay, hotkeys) waits for this flag.
+	global::settings_ready.store(true, std::memory_order_release);
+	log_stage("settings loaded");
 
 	const MH_STATUS enable_status = MH_EnableHook(MH_ALL_HOOKS);
 	if (enable_status != MH_OK)
@@ -311,6 +326,7 @@ void init()
 	else
 	{
 		logger::log_debug("MinHook hooks enabled");
+		log_stage("hooks enabled");
 		if (renderer_hooks_armed && live_d3d9_selected)
 		{
 			arm_renderer_callback_watchdog();
@@ -450,6 +466,7 @@ DWORD WINAPI OnAttachImpl(LPVOID lpParameter)
 	logger::init();
 	logger::log_info("ECM-R bootstrap logger initialized");
 	logger::log_debug("Bootstrap stage: console preparation completed");
+	log_stage("attach");
 	global::game = game_t::NFSU2;
 
 
@@ -500,6 +517,8 @@ BOOL WINAPI DllMain(HMODULE hModule, DWORD dwReason, LPVOID lpReserved)
 	{
 	case DLL_PROCESS_ATTACH:
 		global::self = hModule;
+		// Steady-clock read only; safe under loader lock. Used for startup stage timing.
+		global::attach_tick_ms.store(global::now_ms(), std::memory_order_release);
 		DisableThreadLibraryCalls(global::self);
 		CreateThread(nullptr, 0, OnAttach, global::self, 0, nullptr);
 		return true;

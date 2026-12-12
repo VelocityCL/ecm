@@ -524,6 +524,12 @@ namespace
 			return;
 		}
 
+		// Settings and localization are still loading; retry on a later frame without logging or failing.
+		if (!global::settings_ready.load(std::memory_order_acquire))
+		{
+			return;
+		}
+
 		if (device == nullptr)
 		{
 			fail_renderer("D3D9 live callback supplied a null device");
@@ -589,6 +595,7 @@ namespace
 			logger::log_info(callback == frame_callback::present
 				? "D3D9 live Present callback received"
 				: "D3D9 live EndScene callback received");
+			logger::log_debug(logger::va("Startup stage 'first renderer callback' at +%lld ms since attach", global::ms_since_attach()));
 		}
 
 		initialize_runtime(device);

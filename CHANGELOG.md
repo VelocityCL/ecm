@@ -12,6 +12,9 @@ This changelog tracks the tagged releases recorded in this repository.
 - Added an ECM-R-aware OpenSpec project context, artifact rules, and apply/archive guidance in `openspec/config.yaml`, grounding planning and validation in the canonical NFSU2/Win-x86 runtime documents without changing product behavior.
 - Added explicit OpenSpec agent routing and two approval gates: `ecmr-plan` captures approved planning artifacts and reports `ARTIFACTS_READY`, while `/opsx-apply` separately selects `ecmr-dev` for implementation; no ECM-R runtime behavior changed.
 
+### Fixed
+- Fixed intermittent sessions with no custom music caused by arming the D3D9 capture after settings disk I/O: the renderer capture is now armed before settings load, first-frame audio/overlay initialization waits for loaded settings, and startup stages plus the watchdog failure message now include timing relative to attach. Compared with target `main`, this fixes the live D3D9 capture shipped in `v0.6.0-alpha`.
+
 ### Changed
 - Clarified the OpenSpec planner workflow for workflow-only changes: scaffold with `openspec new change "<name>"` without `--skip-specs`, then set `skip_specs: true` in the CLI-resolved `.openspec.yaml` before status-driven artifact capture. Compared with target `main`, this corrects the in-progress workflow integration rather than a released ECM-R runtime regression.
 
