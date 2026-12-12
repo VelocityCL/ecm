@@ -190,18 +190,20 @@ Logs can contain module-relative paths, playlist filenames, and Windows/BASS err
 `init()` performs the repository's critical low-level setup:
 
 - Initializes MinHook.
+- Selects and arms the render backend **first**, before any settings disk I/O, so the game cannot create its renderer unobserved while ECM-R is reading the INI and enumerating the playlist. When `d3d9.dll` is already loaded, ECM-R bypasses Kiero's synthetic D3D9 `NULLREF` device probe and patches the `SPEED2.EXE` `Direct3DCreate9` import call site instead. The wrapper calls the untouched provider and returns its factory result unchanged, then binds the returned factory's `CreateDevice`; if the game has no direct import, ECM-R patches its imported `GetProcAddress` as the evidence-based dynamic-resolution equivalent. It never calls the provider from the worker, creates a device, or enumerates already-created devices.
 - Applies the NFSU2-specific patches and hooks.
-- Loads the persisted settings before audio starts.
+- Loads the persisted settings before audio starts, then publishes `global::settings_ready`.
 - Loads and validates both translation bundles during settings initialization, before BASS startup dialogs can appear.
-- Selects the render backend. When `d3d9.dll` is already loaded, ECM-R bypasses Kiero's synthetic D3D9 `NULLREF` device probe and patches the `SPEED2.EXE` `Direct3DCreate9` import call site instead. The wrapper calls the untouched provider and returns its factory result unchanged, then binds the returned factory's `CreateDevice`; if the game has no direct import, ECM-R patches its imported `GetProcAddress` as the evidence-based dynamic-resolution equivalent. It never calls the provider from the worker, creates a device, or enumerates already-created devices.
 - Installs backend-specific ImGui hooks. The live D3D9 device's `EndScene`, `Present`, and `Reset` methods are bound only after the game creates that device.
-- Enables all MinHook hooks.
+- Enables all MinHook hooks and arms the renderer-callback watchdog.
+
+The attach time is captured in `DllMain` with a steady-clock read only (no loader-lock-unsafe calls). Startup stages (`attach`, `renderer armed`, `settings loaded`, `hooks enabled`, `first renderer callback`, `game system init`) are logged once each at `debug` level with milliseconds since attach, so a log shows whether the game's system init preceded ECM-R's renderer arm. Arming the import patch inside `DllMain` before the worker thread starts was evaluated and deferred: import resolution and logging are unsafe under loader lock, and a residual window between `DllMain` and the arm remains until startup logs show it matters.
 
 ### 3. First renderer frame initializes the live overlay stack
 
 Audio and overlay initialization do not complete inside `main.cpp` alone.
 
-Instead, the selected renderer backend performs the final runtime setup on the first live callback. In the D3D9 path this happens in the game-created device's `hkEndScene` or `hkPresent`, which:
+Instead, the selected renderer backend performs the final runtime setup on the first live callback once `global::settings_ready` is set. A frame callback that arrives while settings are still loading is counted as an observed renderer callback (so the watchdog does not fire) but returns without logging or failing, and initialization is retried on the next frame. In the D3D9 path this happens in the game-created device's `hkEndScene` or `hkPresent`, which:
 
 1. Saves the game window handle to `global::hwnd`.
 2. Calls `audio::init()`.
@@ -636,7 +638,7 @@ Expected output paths include:
 
 - ECM-R currently assumes NFSU2 first; do not describe the repository as broadly multi-game unless the runtime behavior changes.
 - Audio startup depends on a live renderer callback because `audio::init()` runs from the render backend. Game-loop and package callbacks remain inert until the BASS device is initialized.
-- D3D9 renderer setup avoids Kiero's synthetic `NULLREF` probe and the provider-export hook; it requires the game's call-site, factory, device, and frame callbacks. If no live callback arrives, a bounded watchdog disables audio without unloading the module.
+- D3D9 renderer setup avoids Kiero's synthetic `NULLREF` probe and the provider-export hook; it requires the game's call-site, factory, device, and frame callbacks. If no live callback arrives, a bounded watchdog disables audio without unloading the module; its message reports elapsed time since attach and whether the game's system init was reached. A device created before ECM-R arms the import patch cannot be recovered, so arming happens before settings I/O.
 - Chyron behavior is tightly coupled to both game state and FNG package availability.
 - The loading-screen option stops custom audio entirely instead of keeping a resumable pause token for that track.
 - Track routing is currently coarse-grained: `ALL`, `FE`, and `IG` only.
